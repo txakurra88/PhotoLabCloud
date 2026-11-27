@@ -1,6 +1,7 @@
-gradio
-rembg
-onnxruntime
-Pillow
-numpy
-rasterio
+streamlit
+nPillow
+nnumpy
+nrasterio
+nrembg
+nonnxruntime
+n
