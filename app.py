@@ -1,124 +1,64 @@
-import gradio as gr
+import streamlit as st
 import numpy as np
 from PIL import Image, ImageFilter, ImageEnhance
-from rembg import remove, new_session
-import io, os
-
-_session = None
-def get_session():
-    global _session
-    if _session is None:
-        _session = new_session("u2net")
-    return _session
-
-def remove_bg(img):
-    if img is None: return None
-    return remove(img.convert("RGBA"), session=get_session())
-
-def blur_bg(img, radius):
-    if img is None: return None
-    img=img.convert("RGB")
-    cutout=remove(img.convert("RGBA"),session=get_session())
-    fg=cutout.convert("RGBA")
-    bg=img.filter(ImageFilter.GaussianBlur(radius=int(radius))).convert("RGBA")
-    if fg.size != bg.size: fg=fg.resize(bg.size)
-    return Image.alpha_composite(bg,fg).convert("RGB")
-
-def adjust(img,b,c,s,sh):
-    if img is None:return None
-    img=img.convert("RGB")
-    img=ImageEnhance.Brightness(img).enhance(b)
-    img=ImageEnhance.Contrast(img).enhance(c)
-    img=ImageEnhance.Color(img).enhance(s)
-    img=ImageEnhance.Sharpness(img).enhance(sh)
-    return img
-
-def filt(img, choice):
-    if img is None:return None
-    img=img.convert("RGB")
-    if choice=="Чёрно-белый": return img.convert("L").convert("RGB")
-    if choice=="Сепия":
-        a=np.array(img,dtype=np.float32)
-        m=np.array([[.393,.769,.189],[.349,.686,.168],[.272,.534,.131]])
-        return Image.fromarray(np.uint8(np.clip(a @ m.T,0,255)))
-    if choice=="Мягкое размытие": return img.filter(ImageFilter.GaussianBlur(2))
-    return img
-
-def read_tif(file):
-    if not file:return None
-    import rasterio
-    with rasterio.open(file) as ds:
-        arr=ds.read()
-    return arr
-
-def stretch_band(b):
-    b=np.nan_to_num(b.astype(np.float32))
-    lo,hi=np.percentile(b,[2,98])
-    if hi<=lo: hi=lo+1
-    return np.uint8(np.clip((b-lo)/(hi-lo)*255,0,255))
-
-def rgb_view(file,r,g,b):
-    if not file:return None
-    import rasterio
-    with rasterio.open(file) as ds:
-        data=ds.read([int(r),int(g),int(b)]).astype(np.float32)
-    rgb=np.stack([stretch_band(x) for x in data])
-    return Image.fromarray(np.moveaxis(rgb,0,2))
-
-def ndvi_view(file,red,nir):
-    if not file:return None
-    import rasterio
-    with rasterio.open(file) as ds:
-        data=ds.read([int(red),int(nir)]).astype(np.float32)
-        redband,nirband=data
-        ndvi=(nirband-redband)/(nirband+redband+1e-6)
-    ndvi=np.nan_to_num(ndvi,nan=0,posinf=0,neginf=0)
-    ndvi=np.clip(ndvi,-1,1)
-    # Simple palette visualization
-    scaled=np.uint8((ndvi+1)*127.5)
-    return Image.fromarray(scaled).convert("RGB")
-
-with gr.Blocks(title="PhotoLab Cloud",theme=gr.themes.Soft()) as demo:
-    gr.Markdown("# 🧪 PhotoLab Cloud\nОбработка фотографий и спутниковых снимков")
-    with gr.Tab("📷 Обычные фотографии"):
-        inp=gr.Image(type="pil",label="Исходная фотография")
-        with gr.Row():
-            btn_remove=gr.Button("Удалить фон")
-            radius=gr.Slider(1,30,10,step=1,label="Размытие фона")
-            btn_blur=gr.Button("Размыть фон")
-        out_bg=gr.Image(label="Результат")
-        btn_remove.click(remove_bg,inp,out_bg)
-        btn_blur.click(blur_bg,[inp,radius],out_bg)
-        with gr.Accordion("Настройки изображения",open=True):
-            with gr.Row():
-                brightness=gr.Slider(.2,2,1,step=.05,label="Яркость")
-                contrast=gr.Slider(.2,2,1,step=.05,label="Контраст")
-                saturation=gr.Slider(.0,2,1,step=.05,label="Насыщенность")
-                sharp=gr.Slider(.0,3,1,step=.05,label="Резкость")
-            btn_adj=gr.Button("Применить настройки")
-            out_adj=gr.Image(label="Настроенное изображение")
-            btn_adj.click(adjust,[inp,brightness,contrast,saturation,sharp],out_adj)
-        filter_choice=gr.Dropdown(["Оригинал","Чёрно-белый","Сепия","Мягкое размытие"],value="Оригинал",label="Фильтр")
-        btn_filter=gr.Button("Применить фильтр")
-        out_filter=gr.Image(label="Фильтр")
-        btn_filter.click(filt,[inp,filter_choice],out_filter)
-    with gr.Tab("🛰️ ДЗЗ / GeoTIFF"):
-        tif=gr.File(label="Загрузить GeoTIFF",file_types=[".tif",".tiff"])
-        gr.Markdown("### RGB-композит\nВыберите номера каналов (начиная с 1).")
-        with gr.Row():
-            red=gr.Number(value=3,precision=0,label="Красный канал")
-            green=gr.Number(value=2,precision=0,label="Зелёный канал")
-            blue=gr.Number(value=1,precision=0,label="Синий канал")
-        btn_rgb=gr.Button("Создать RGB")
-        rgb_out=gr.Image(label="RGB")
-        btn_rgb.click(rgb_view,[tif,red,green,blue],rgb_out)
-        gr.Markdown("### NDVI")
-        with gr.Row():
-            ndvi_red=gr.Number(value=3,precision=0,label="Red канал")
-            ndvi_nir=gr.Number(value=4,precision=0,label="NIR канал")
-        btn_ndvi=gr.Button("Рассчитать NDVI (визуализация)")
-        ndvi_out=gr.Image(label="NDVI")
-        btn_ndvi.click(ndvi_view,[tif,ndvi_red,ndvi_nir],ndvi_out)
-    gr.Markdown("⚠️ Для GeoTIFF с другой схемой каналов измените номера каналов. NDVI здесь отображается в упрощённой шкале.")
-
-demo.launch()
+import io
+st.set_page_config(page_title="PhotoLab Cloud",layout="wide")
+st.title("🧪 PhotoLab Cloud")
+st.caption("Обработка фотографий и спутниковых GeoTIFF")
+tab1,tab2=st.tabs(["📷 Фото","🛰️ ДЗЗ / GeoTIFF"])
+with tab1:
+    file=st.file_uploader("Загрузите изображение",type=["jpg","jpeg","png","webp"])
+    if file:
+        img=Image.open(file).convert("RGB")
+        st.image(img,caption="Исходное изображение",use_container_width=True)
+        a,b,c,d=st.columns(4)
+        br=a.slider("Яркость",.2,2.,1.,.05); co=b.slider("Контраст",.2,2.,1.,.05)
+        sa=c.slider("Насыщенность",0.,2.,1.,.05); sh=d.slider("Резкость",0.,3.,1.,.05)
+        edited=ImageEnhance.Brightness(img).enhance(br)
+        edited=ImageEnhance.Contrast(edited).enhance(co)
+        edited=ImageEnhance.Color(edited).enhance(sa)
+        edited=ImageEnhance.Sharpness(edited).enhance(sh)
+        choice=st.selectbox("Фильтр",["Оригинал","Чёрно-белый","Сепия","Мягкое размытие"])
+        if choice=="Чёрно-белый": edited=edited.convert("L").convert("RGB")
+        elif choice=="Сепия":
+            ar=np.asarray(edited,dtype=np.float32); m=np.array([[.393,.769,.189],[.349,.686,.168],[.272,.534,.131]])
+            edited=Image.fromarray(np.uint8(np.clip(ar@m.T,0,255)))
+        elif choice=="Мягкое размытие": edited=edited.filter(ImageFilter.GaussianBlur(2))
+        st.image(edited,caption="Результат",use_container_width=True)
+        buf=io.BytesIO();edited.save(buf,format="JPEG",quality=95)
+        st.download_button("Скачать фото",buf.getvalue(),"photolab_result.jpg","image/jpeg")
+        st.divider(); st.subheader("Удаление фона")
+        if st.button("Удалить фон"):
+            try:
+                from rembg import remove,new_session
+                with st.spinner("Загружаю модель и обрабатываю..."):
+                    out=remove(img.convert("RGBA"),session=new_session("u2net"))
+                st.image(out,caption="PNG без фона")
+                b=io.BytesIO();out.save(b,format="PNG")
+                st.download_button("Скачать PNG",b.getvalue(),"photolab_cutout.png","image/png")
+            except Exception as e: st.error(f"Ошибка: {e}")
+with tab2:
+    upload=st.file_uploader("Загрузить GeoTIFF",type=["tif","tiff"],key="tif")
+    if upload:
+        try:
+            import rasterio
+            from rasterio.io import MemoryFile
+            with MemoryFile(upload.getvalue()) as mf:
+                with mf.open() as ds:
+                    count=ds.count; st.write(f"Каналов: {count}; размер: {ds.width}×{ds.height}")
+                    def stretch(x):
+                        x=np.nan_to_num(x.astype(np.float32)); lo,hi=np.percentile(x,[2,98])
+                        if hi<=lo:hi=lo+1
+                        return np.uint8(np.clip((x-lo)/(hi-lo)*255,0,255))
+                    x,y,z=st.columns(3)
+                    r=x.number_input("RGB красный",1,count,min(3,count)); g=y.number_input("RGB зелёный",1,count,min(2,count)); bl=z.number_input("RGB синий",1,count,1)
+                    if st.button("Показать RGB"):
+                        rgb=np.stack([stretch(ds.read(int(r))),stretch(ds.read(int(g))),stretch(ds.read(int(bl)))],axis=-1)
+                        st.image(rgb,caption="RGB-композит")
+                    st.subheader("NDVI")
+                    red=st.number_input("Red канал",1,count,min(3,count),key="red"); nir=st.number_input("NIR канал",1,count,min(4,count),key="nir")
+                    if st.button("Рассчитать NDVI"):
+                        rb=ds.read(int(red)).astype(np.float32); nb=ds.read(int(nir)).astype(np.float32)
+                        nd=(nb-rb)/(nb+rb+1e-6); nd=np.nan_to_num(nd,nan=0,posinf=0,neginf=0); nd=np.clip(nd,-1,1)
+                        st.image(np.uint8((nd+1)*127.5),caption="NDVI — визуализация")
+        except Exception as e: st.error(f"Ошибка GeoTIFF: {e}")
