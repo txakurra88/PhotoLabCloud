@@ -1,0 +1,6 @@
+gradio
+rembg
+onnxruntime
+Pillow
+numpy
+rasterio
